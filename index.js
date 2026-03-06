@@ -35,7 +35,7 @@ function generateRoomCode() {
   return code;
 }
 
-function createRoom(hostName, hostSkinId, hostWs) {
+function createRoom(hostName, hostSkinId, hostTeam, hostWs) {
   if (rooms.size >= config.maxRooms) {
     cleanupOldestRoom();
   }
@@ -47,6 +47,7 @@ function createRoom(hostName, hostSkinId, hostWs) {
     id: playerId,
     name: hostName,
     skinId: hostSkinId,
+    team: hostTeam || 'blue',
     ready: false,
     connected: true,
     ws: hostWs,
@@ -73,7 +74,7 @@ function createRoom(hostName, hostSkinId, hostWs) {
   return { room, playerId };
 }
 
-function joinRoom(roomCode, playerName, skinId, ws) {
+function joinRoom(roomCode, playerName, skinId, team, ws) {
   const room = rooms.get(roomCode.toUpperCase());
   
   if (!room) {
@@ -92,6 +93,7 @@ function joinRoom(roomCode, playerName, skinId, ws) {
     id: playerId,
     name: playerName,
     skinId: skinId,
+    team: team || 'blue',
     ready: false,
     connected: true,
     ws: ws,
@@ -114,6 +116,7 @@ function getPlayersList(room) {
     id: p.id,
     name: p.name,
     skinId: p.skinId,
+    team: p.team || 'blue',
     ready: p.ready,
     connected: p.connected,
   }));
@@ -309,22 +312,6 @@ function checkBulletTankCollision(bullet, tank) {
   return Math.sqrt(dx * dx + dy * dy) < (GameConfig.TANK_SIZE + GameConfig.BULLET_SIZE);
 }
 
-function assignTeams(players) {
-  const teams = new Map();
-  const arr = Array.from(players.values());
-  
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-
-  arr.forEach((player, index) => {
-    teams.set(player.id, index % 2 === 0 ? 'blue' : 'red');
-  });
-
-  return teams;
-}
-
 // ═══════════════════════════════════════════════════════════
 // ИГРОВОЙ ЦИКЛ
 // ═══════════════════════════════════════════════════════════
@@ -333,11 +320,11 @@ function startGame(room) {
   room.state = 'playing';
   room.mapData = generateMap();
 
-  const teams = assignTeams(room.players);
+  // Используем team выбранный игроком
   let blueIndex = 0, redIndex = 0;
 
   room.players.forEach((player, id) => {
-    const team = teams.get(id) || 'blue';
+    const team = player.team || 'blue';
     const spawnPoints = team === 'blue' ? room.mapData.spawnPoints.blue : room.mapData.spawnPoints.red;
     const spawnIndex = team === 'blue' ? blueIndex++ : redIndex++;
     player.tank = createTank(player, team, spawnPoints[spawnIndex % spawnPoints.length]);
@@ -495,14 +482,14 @@ wss.on('connection', (ws) => {
 function handleMessage(ws, msg) {
   switch (msg.type) {
     case 'create': {
-      const { room, playerId } = createRoom(msg.playerName, msg.skinId, ws);
+      const { room, playerId } = createRoom(msg.playerName, msg.skinId, msg.team, ws);
       connections.set(ws, { roomCode: room.code, playerId });
       send(ws, { type: 'room_created', roomCode: room.code, playerId });
       break;
     }
 
     case 'join': {
-      const result = joinRoom(msg.roomCode, msg.playerName, msg.skinId, ws);
+      const result = joinRoom(msg.roomCode, msg.playerName, msg.skinId, msg.team, ws);
       if (!result.success) {
         send(ws, { type: 'error', message: result.error });
         return;
@@ -516,7 +503,7 @@ function handleMessage(ws, msg) {
         if (newPlayer) {
           broadcast(room, {
             type: 'player_joined',
-            player: { id: newPlayer.id, name: newPlayer.name, skinId: newPlayer.skinId, ready: newPlayer.ready, connected: true },
+            player: { id: newPlayer.id, name: newPlayer.name, skinId: newPlayer.skinId, team: newPlayer.team, ready: newPlayer.ready, connected: true },
           });
         }
       }
@@ -560,7 +547,7 @@ function handleMessage(ws, msg) {
         player.ready = msg.ready;
         broadcast(room, {
           type: 'player_joined',
-          player: { id: player.id, name: player.name, skinId: player.skinId, ready: player.ready, connected: true },
+          player: { id: player.id, name: player.name, skinId: player.skinId, team: player.team, ready: player.ready, connected: true },
         });
       }
       break;
@@ -575,8 +562,10 @@ function handleMessage(ws, msg) {
         send(ws, { type: 'error', message: 'Только хост может начать' });
         return;
       }
-      if (room.players.size < 2) {
-        send(ws, { type: 'error', message: 'Нужно минимум 2 игрока' });
+      // Минимум 2 игрока готовы (не обязательно все)
+      const readyCount = Array.from(room.players.values()).filter(p => p.ready).length;
+      if (readyCount < 2) {
+        send(ws, { type: 'error', message: 'Нужно минимум 2 готовых игрока' });
         return;
       }
       startGame(room);
